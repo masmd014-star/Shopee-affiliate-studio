@@ -1,0 +1,1441 @@
+```react
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Home,
+  LayoutTemplate,
+  Mic,
+  MessageSquareText,
+  Hash,
+  Images,
+  Settings,
+  Upload,
+  Trash2,
+  RefreshCw,
+  Sparkles,
+  Copy,
+  Check,
+  Download,
+  Edit3,
+  Save,
+  X,
+  AlertCircle,
+  Loader2,
+  Camera,
+  Sun,
+  Layers,
+  Clock,
+  Smartphone,
+  Monitor,
+  Square,
+  Menu,
+  ChevronRight,
+  Database,
+  ShieldCheck,
+  Play,
+  FileArchive,
+  Info
+} from 'lucide-react';
+
+// Helper for exponential backoff on Gemini API calls
+const fetchWithRetry = async (url, options, maxRetries = 3) => {
+  let delay = 1000;
+  for (let i = 0; i < maxRetries; i++) {
+    try {
+      const response = await fetch(url, options);
+      if (response.ok) return response;
+      if (response.status === 429 || response.status >= 500) {
+        await new Promise((res) => setTimeout(res, delay));
+        delay *= 2;
+        continue;
+      }
+      return response;
+    } catch (err) {
+      if (i === maxRetries - 1) throw err;
+      await new Promise((res) => setTimeout(res, delay));
+      delay *= 2;
+    }
+  }
+};
+
+// SQL Schema for user reference ("Simpan SQL")
+const DATABASE_SQL_SCHEMA = `-- SKEMA DATABASE SQL: SHOPEE AFFILIATE CONTENT STUDIO
+-- Kompatibel dengan PostgreSQL / MySQL (disesuaikan tipe data)
+
+CREATE TABLE users (
+    id VARCHAR(36) PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(150) UNIQUE NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE api_configurations (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) REFERENCES users(id) ON DELETE CASCADE,
+    provider_name VARCHAR(50) DEFAULT 'gemini',
+    model_text VARCHAR(100) DEFAULT 'gemini-3-flash-preview',
+    model_image VARCHAR(100) DEFAULT 'gemini-3.1-flash-image',
+    is_active BOOLEAN DEFAULT TRUE,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    -- Catatan Keamanan: API Key disimpan di Environment Variable backend (.env)
+);
+
+CREATE TABLE projects (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) REFERENCES users(id) ON DELETE CASCADE,
+    product_name VARCHAR(200) NOT NULL,
+    product_price VARCHAR(50),
+    product_benefits TEXT,
+    target_audience VARCHAR(200),
+    promo_info TEXT,
+    reference_image_url TEXT NOT NULL,
+    storyboard_type VARCHAR(50) NOT NULL,
+    vo_style VARCHAR(50) NOT NULL,
+    vo_duration_sec INT NOT NULL,
+    caption_style VARCHAR(50) NOT NULL,
+    aspect_ratio VARCHAR(10) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE storyboard_scenes (
+    id VARCHAR(36) PRIMARY KEY,
+    project_id VARCHAR(36) REFERENCES projects(id) ON DELETE CASCADE,
+    scene_number INT NOT NULL,
+    visual_description TEXT,
+    image_prompt TEXT NOT NULL,
+    product_position VARCHAR(150),
+    camera_angle VARCHAR(150),
+    lighting VARCHAR(150),
+    background VARCHAR(150),
+    overlay_text VARCHAR(255),
+    duration_label VARCHAR(20),
+    generated_image_url TEXT,
+    is_demo BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE generated_contents (
+    id VARCHAR(36) PRIMARY KEY,
+    project_id VARCHAR(36) REFERENCES projects(id) ON DELETE CASCADE,
+    voice_over_script TEXT,
+    caption_whatsapp TEXT,
+    caption_facebook TEXT,
+    caption_instagram TEXT,
+    hashtags_json TEXT, -- JSON array berisi tepat 10 hashtag
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);`;
+
+// Preset options
+const STORYBOARD_TYPES = [
+  {
+    id: 'REVIEW PRODUK',
+    title: 'Review Produk',
+    desc: 'Memperlihatkan produk, keunggulan, detail, & alasan beli.',
+    badge: 'Konversi Tinggi'
+  },
+  {
+    id: 'STORYTELLING',
+    title: 'Storytelling',
+    desc: 'Cerita sehari-hari, angkat masalah, kenalkan produk alami.',
+    badge: 'Organik'
+  },
+  {
+    id: 'PROMOSI LANGSUNG',
+    title: 'Promosi Langsung',
+    desc: 'Hook kuat, tampilkan produk, manfaat, & ajakan checkout.',
+    badge: 'Flash Sale'
+  },
+  {
+    id: 'PROBLEM-SOLUTION',
+    title: 'Problem-Solution',
+    desc: 'Tampilkan masalah nyata, lalu produk sebagai solusi cepat.',
+    badge: 'Paling Viral'
+  },
+  {
+    id: 'UNBOXING',
+    title: 'Unboxing',
+    desc: 'Tampilan kemasan, buka paket, isi produk, & detail.',
+    badge: 'Trust Builder'
+  },
+  {
+    id: 'VIDEO CINEMATIC',
+    title: 'Video Cinematic',
+    desc: 'Tampilan premium, lighting profesional, close-up estetik.',
+    badge: 'Premium'
+  }
+];
+
+const VO_STYLES = [
+  { id: 'STORYTELLING', label: 'Storytelling', goal: 'Membangun kepercayaan', emotion: 'Empati & kedekatan' },
+  { id: 'PROBLEM-SOLVING', label: 'Problem-Solving', goal: 'Menunjukkan fungsi', emotion: 'Merasa terbantu' },
+  { id: 'SPILL / REVIEW', label: 'Spill / Review', goal: 'Memancing klik keranjang', emotion: 'Penasaran' },
+  { id: 'HARD-SELLING', label: 'Hard-Selling', goal: 'Penjualan langsung', emotion: 'Tertarik promo' },
+  { id: 'ASMR / AESTHETIC', label: 'ASMR / Aesthetic', goal: 'Visual & suara produk', emotion: 'Rileks & estetik' }
+];
+
+const VO_DURATIONS = [10, 15, 20, 30, 45, 60];
+
+const CAPTION_STYLES = [
+  { id: 'STORYTELLING', label: 'Storytelling', focus: 'Kedekatan & kepercayaan' },
+  { id: 'INTERAKTIF', label: 'Interaktif', focus: 'Memancing komentar' },
+  { id: 'EDUKATIF / TIPS', label: 'Edukatif / Tips', focus: 'Meningkatkan simpan konten' },
+  { id: 'SHORT & PUNCHY', label: 'Short & Punchy', focus: 'Singkat & mudah dibaca' },
+  { id: 'SOFT-SELLING', label: 'Soft-Selling', focus: 'Mengarahkan ke tautan' },
+  { id: 'HUMOR / RELATABLE', label: 'Humor / Relatable', focus: 'Hiburan sehari-hari' }
+];
+
+const ASPECT_RATIOS = [
+  { id: '9:16', label: '9:16', desc: 'TikTok & Shopee Video', icon: Smartphone },
+  { id: '16:9', label: '16:9', desc: 'YouTube', icon: Monitor },
+  { id: '1:1', label: '1:1', desc: 'IG Feed Square', icon: Square },
+  { id: '4:5', label: '4:5', desc: 'IG Feed Portrait', icon: LayoutTemplate }
+];
+
+// Fallback Demo Data Generator
+const createDemoResult = (productInfo, config) => {
+  const name = productInfo.name || 'Produk Pilihan Shopee';
+  const price = productInfo.price || 'Rp 79.000';
+  const benefits = productInfo.benefits || 'kualitas premium, awet, dan mudah digunakan';
+  const promo = productInfo.promo ? ` Lagi ada promo: ${productInfo.promo}!` : '';
+
+  const scenes = [
+    {
+      sceneNumber: 1,
+      visualDescription: `Hook visual menampilkan ${name} dengan pencahayaan dramatis di meja minimalis.`,
+      imagePrompt: `Commercial product photography of ${name}, exact same shape, color, and logo as reference image, placed on sleek wooden table, dramatic warm lighting, soft bokeh background, photorealistic 8k.`,
+      productPosition: 'Tengah (Center Hero)',
+      cameraAngle: 'Eye-level Close-up',
+      lighting: 'Warm Softbox Rim Light',
+      background: 'Ruang kerja estetik blur',
+      overlayText: `Wajib punya! ${name}`,
+      duration: '3 detik',
+      imageUrl: productInfo.imageDataUrl || null,
+      isDemo: true
+    },
+    {
+      sceneNumber: 2,
+      visualDescription: `Close-up detail tekstur, logo, dan material ${name} untuk membuktikan kualitasnya.`,
+      imagePrompt: `Macro detail shot of ${name}, keeping original branding and colors identical to reference, clean studio lighting, sharp focus on product texture, minimalist white aesthetic background.`,
+      productPosition: 'Rule of thirds (Kiri)',
+      cameraAngle: 'High Angle 45°',
+      lighting: 'Bright Natural Daylight',
+      background: 'Permukaan marmer putih',
+      overlayText: `${benefits.slice(0, 45)}`,
+      duration: '4 detik',
+      imageUrl: productInfo.imageDataUrl || null,
+      isDemo: true
+    },
+    {
+      sceneNumber: 3,
+      visualDescription: `Tampilan produk ${name} siap dipakai dalam aktivitas sehari-hari target pembeli.`,
+      imagePrompt: `Lifestyle photography featuring ${name}, exact product appearance preserved from reference, bright cozy modern room, inviting atmosphere, professional Shopee commercial look.`,
+      productPosition: 'Tengah agak bawah',
+      cameraAngle: 'Medium Shot',
+      lighting: 'Soft Golden Hour',
+      background: 'Interior rumah modern',
+      overlayText: `Cuma ${price}! Cek keranjang`,
+      duration: '3 detik',
+      imageUrl: productInfo.imageDataUrl || null,
+      isDemo: true
+    }
+  ];
+
+  const voScript = `[HOOK 3 DETIK]
+Sumpah, nyesel banget baru tau ada ${name} yang sebagus ini!
+
+[ISI KONTEN]
+Buat kamu yang sering butuh solusi praktis, ${name} ini punya keunggulan ${benefits}. Harganya juga ramah banget di kantong, cuma ${price}.${promo} Desainnya pas, kualitasnya kerasa premium buat pemakaian harian.
+
+[HOOK ULANG 3 DETIK]
+Serius, jangan tunggu sampai stoknya habis baru nyari!
+
+[CTA]
+Langsung klik keranjang kuning atau cek link di bawah sekarang juga.
+
+[CLOSING CHECKOUT]
+Mumpung masih ready, checkout ${name} kamu hari ini ya!`;
+
+  const captions = {
+    whatsapp: `Halo semuanya! Lagi cari ${name}? Kebetulan aku lagi pakai ini dan puas banget karena ${benefits}. Harganya cuma ${price}.${promo} Kalau mau cek detail atau langsung checkout, klik tautan ini ya 👇 [Link Shopee Affiliate]`,
+    facebook: `Akhirnya nemu juga ${name} yang sesuai ekspektasi! Awalnya cuma coba-coba, eh ternyata ${benefits} bikin aktivitas jauh lebih gampang. Dengan harga ${price}${promo}, menurutku ini worth it banget buat dicoba. Ada yang sudah pakai juga? Cek detailnya di keranjang/link berikut ya!`,
+    instagram: `Spill produk andalan minggu ini: ${name} ✨\n\nKenapa wajib masuk wishlist?\n✅ ${benefits}\n✅ Harga bersahabat: ${price}${promo}\n\nStoknya sering cepat habis nih! Langsung klik link di bio / keranjang buat dapetin penawarannya sekarang 🛒`
+  };
+
+  const baseTag = name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 15) || 'produkpilihan';
+  const hashtags = [
+    `#${baseTag}`,
+    '#rekomendasishopee',
+    '#racunshopee',
+    '#shopeeaffiliate',
+    '#shopeefinds',
+    '#belanjashopee',
+    '#promoshopee',
+    '#diskonshopee',
+    '#reviewjujur',
+    '#spillproduk'
+  ];
+
+  return { scenes, voScript, captions, hashtags, isDemo: true };
+};
+
+export default function App() {
+  // Navigation & UI state
+  const [activeMenu, setActiveMenu] = useState('beranda');
+  const [activeResultTab, setActiveResultTab] = useState('storyboard');
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  // Product input state
+  const [productImage, setProductImage] = useState(null); // { dataUrl, base64, mimeType, name }
+  const [productInfo, setProductInfo] = useState({
+    name: '',
+    price: '',
+    benefits: '',
+    targetAudience: '',
+    promo: ''
+  });
+
+  // Generation settings state
+  const [storyboardType, setStoryboardType] = useState('REVIEW PRODUK');
+  const [voStyle, setVoStyle] = useState('SPILL / REVIEW');
+  const [voDuration, setVoDuration] = useState(30);
+  const [captionStyle, setCaptionStyle] = useState('SOFT-SELLING');
+  const [aspectRatio, setAspectRatio] = useState('9:16');
+
+  // API Settings state
+  const [customApiKey, setCustomApiKey] = useState('');
+  const [imageProvider, setImageProvider] = useState('gemini-3.1-flash-image');
+  const [apiStatus, setApiStatus] = useState('ready'); // 'ready' | 'demo' | 'error'
+  const [lastError, setLastError] = useState('');
+
+  // Generation & Results state
+  const [isGeneratingAll, setIsGeneratingAll] = useState(false);
+  const [generatingSceneIndex, setGeneratingSceneIndex] = useState(null);
+  const [results, setResults] = useState({
+    scenes: [],
+    voScript: '',
+    captions: { whatsapp: '', facebook: '', instagram: '' },
+    hashtags: [],
+    isDemo: false
+  });
+  const [gallery, setGallery] = useState([]);
+
+  // Editing modals
+  const [isEditingVO, setIsEditingVO] = useState(false);
+  const [editedVO, setEditedVO] = useState('');
+  const [editingPromptSceneIdx, setEditingPromptSceneIdx] = useState(null);
+  const [editedPromptText, setEditedPromptText] = useState('');
+
+  // Copy feedback
+  const [copiedKey, setCopiedKey] = useState(null);
+  const fileInputRef = useRef(null);
+
+  // Load JSZip dynamically for ZIP downloads
+  useEffect(() => {
+    if (!window.JSZip) {
+      const script = document.createElement('script');
+      script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+      script.async = true;
+      document.body.appendChild(script);
+    }
+  }, []);
+
+  const showToast = (message, type = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const handleCopy = (text, key) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    showToast('Teks berhasil disalin ke clipboard!');
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  // File upload handler (supports click & drag-and-drop)
+  const processFile = (file) => {
+    if (!file) return;
+    if (!['image/jpeg', 'image/jpg', 'image/png'].includes(file.type)) {
+      showToast('Hanya file JPG, JPEG, atau PNG yang didukung.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const dataUrl = e.target.result;
+      const base64 = dataUrl.split(',')[1];
+      setProductImage({
+        dataUrl,
+        base64,
+        mimeType: file.type,
+        name: file.name
+      });
+      showToast('Foto produk berhasil diunggah!');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer.files?.[0];
+    processFile(file);
+  };
+
+  // True PNG / JPG Conversion & Download via Canvas
+  const downloadImageAsFormat = async (imageUrl, filename, format = 'png') => {
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = imageUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || 800;
+      canvas.height = img.naturalHeight || 800;
+      const ctx = canvas.getContext('2d');
+      if (format === 'jpg') {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.drawImage(img, 0, 0);
+      const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
+      const dataUrl = canvas.toDataURL(mime, 0.92);
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `${filename}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast(`Gambar berhasil diunduh sebagai ${format.toUpperCase()}!`);
+    } catch (err) {
+      showToast('Gagal mengonversi gambar. Pastikan gambar tersedia.', 'error');
+    }
+  };
+
+  // Download all storyboard images as ZIP
+  const downloadAllAsZip = async () => {
+    if (!window.JSZip) {
+      showToast('Modul ZIP sedang dimuat, coba beberapa detik lagi.', 'error');
+      return;
+    }
+    const validScenes = results.scenes.filter((s) => s.imageUrl);
+    if (validScenes.length === 0) {
+      showToast('Belum ada gambar storyboard untuk diunduh.', 'error');
+      return;
+    }
+    try {
+      const zip = new window.JSZip();
+      for (const scene of validScenes) {
+        const base64Data = scene.imageUrl.split(',')[1];
+        if (base64Data) {
+          zip.file(`scene-${scene.sceneNumber}.png`, base64Data, { base64: true });
+        }
+      }
+      const content = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(content);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `storyboard-${(productInfo.name || 'shopee').toLowerCase().replace(/\s+/g, '-')}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('File ZIP berhasil diunduh!');
+    } catch (err) {
+      showToast('Gagal membuat file ZIP.', 'error');
+    }
+  };
+
+  // Generate Single Scene Image via Gemini 3.1 Flash Image
+  const generateSceneImage = async (sceneIndex, overridePrompt = null) => {
+    const scene = results.scenes[sceneIndex];
+    if (!scene) return;
+    setGeneratingSceneIndex(sceneIndex);
+    setLastError('');
+
+    const apiKey = customApiKey.trim();
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent?key=${apiKey}`;
+
+    const promptText = overridePrompt || scene.imagePrompt;
+    const parts = [
+      {
+        text: `${promptText}. IMPORTANT: Strictly keep the exact product shape, color, logo, text, packaging, and proportions identical to the uploaded reference photo. Ratio: ${aspectRatio}. Professional realistic Shopee commercial photography.`
+      }
+    ];
+    if (productImage?.base64) {
+      parts.push({
+        inlineData: {
+          mimeType: productImage.mimeType,
+          data: productImage.base64
+        }
+      });
+    }
+
+    try {
+      const response = await fetchWithRetry(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            responseModalities: ['IMAGE'],
+            imageConfig: { aspectRatio }
+          }
+        })
+      });
+
+      if (!response || !response.ok) {
+        throw new Error(`HTTP ${response?.status || 'Error'} saat memanggil API gambar.`);
+      }
+
+      const data = await response.json();
+      const imgPart = data?.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+      if (!imgPart) throw new Error('API tidak mengembalikan data gambar.');
+
+      const imageUrl = `data:${imgPart.inlineData.mimeType};base64,${imgPart.inlineData.data}`;
+
+      setResults((prev) => {
+        const updatedScenes = [...prev.scenes];
+        updatedScenes[sceneIndex] = {
+          ...updatedScenes[sceneIndex],
+          imagePrompt: promptText,
+          imageUrl,
+          isDemo: false
+        };
+        return { ...prev, scenes: updatedScenes, isDemo: false };
+      });
+
+      setGallery((prev) => [
+        {
+          id: `${Date.now()}-${sceneIndex}`,
+          title: `${productInfo.name || 'Produk'} - Scene ${scene.sceneNumber}`,
+          imageUrl,
+          ratio: aspectRatio,
+          isDemo: false,
+          createdAt: new Date().toLocaleTimeString('id-ID')
+        },
+        ...prev
+      ]);
+      setApiStatus('ready');
+      showToast(`Gambar Scene ${scene.sceneNumber} berhasil dibuat AI!`);
+    } catch (err) {
+      setLastError(err.message);
+      setApiStatus('demo');
+      showToast(`API gambar gagal (${err.message}). Menggunakan foto referensi sebagai pratinjau DEMO.`, 'error');
+      setResults((prev) => {
+        const updatedScenes = [...prev.scenes];
+        updatedScenes[sceneIndex] = {
+          ...updatedScenes[sceneIndex],
+          imagePrompt: promptText,
+          imageUrl: productImage?.dataUrl || updatedScenes[sceneIndex].imageUrl,
+          isDemo: true
+        };
+        return { ...prev, scenes: updatedScenes };
+      });
+    } finally {
+      setGeneratingSceneIndex(null);
+    }
+  };
+
+  // Main GENERATE ALL workflow (Gemini 3 Flash Text + Vision)
+  const handleGenerateAll = async () => {
+    if (!productInfo.name.trim()) {
+      showToast('Mohon isi Nama Produk terlebih dahulu.', 'error');
+      return;
+    }
+
+    setIsGeneratingAll(true);
+    setLastError('');
+    const apiKey = customApiKey.trim();
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+    const systemPrompt = `Anda adalah Senior Creative Director & Copywriter Shopee Affiliate Indonesia.
+Tugas: Hasilkan paket konten promosi lengkap dalam format JSON yang valid berdasarkan foto produk (jika ada) dan informasi produk.
+ATURAN KETAT:
+1. Pertahankan identitas produk (bentuk, warna, logo, kemasan) sesuai foto asli.
+2. Buat 3 sampai 4 scene storyboard sesuai variasi "${storyboardType}".
+3. Voice over harus natural, santai, bahasa Indonesia sehari-hari, menyesuaikan durasi ${voDuration} detik dengan gaya "${voStyle}", dan memiliki urutan wajib: [HOOK 3 DETIK], [ISI KONTEN], [HOOK ULANG 3 DETIK], [CTA], [CLOSING CHECKOUT].
+4. Caption WhatsApp, Facebook, Instagram sesuai gaya "${captionStyle}".
+5. Tepat 10 hashtag relevan (tanpa duplikat, jangan klaim menjamin viral).
+6. Jangan membuat klaim berlebihan yang tidak ada di informasi produk.`;
+
+    const userPrompt = `Produk: ${productInfo.name}
+Harga: ${productInfo.price || 'Lihat di keranjang'}
+Keunggulan: ${productInfo.benefits || 'Sesuai foto produk'}
+Target Pembeli: ${productInfo.targetAudience || 'Pengguna Shopee'}
+Info Promo: ${productInfo.promo || 'Tidak ada promo khusus'}
+Rasio Gambar: ${aspectRatio}`;
+
+    const parts = [{ text: userPrompt }];
+    if (productImage?.base64) {
+      parts.push({
+        inlineData: {
+          mimeType: productImage.mimeType,
+          data: productImage.base64
+        }
+      });
+    }
+
+    const payload = {
+      contents: [{ role: 'user', parts }],
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            scenes: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  sceneNumber: { type: 'INTEGER' },
+                  visualDescription: { type: 'STRING' },
+                  imagePrompt: { type: 'STRING' },
+                  productPosition: { type: 'STRING' },
+                  cameraAngle: { type: 'STRING' },
+                  lighting: { type: 'STRING' },
+                  background: { type: 'STRING' },
+                  overlayText: { type: 'STRING' },
+                  duration: { type: 'STRING' }
+                }
+              }
+            },
+            voScript: { type: 'STRING' },
+            captions: {
+              type: 'OBJECT',
+              properties: {
+                whatsapp: { type: 'STRING' },
+                facebook: { type: 'STRING' },
+                instagram: { type: 'STRING' }
+              }
+            },
+            hashtags: {
+              type: 'ARRAY',
+              items: { type: 'STRING' }
+            }
+          }
+        }
+      }
+    };
+
+    try {
+      const response = await fetchWithRetry(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response || !response.ok) {
+        throw new Error(`HTTP ${response?.status || 'Error'} saat menghubungi Gemini API.`);
+      }
+
+      const data = await response.json();
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawText) throw new Error('Respons AI kosong.');
+
+      const parsed = JSON.parse(rawText);
+      const formattedScenes = (parsed.scenes || []).map((s, idx) => ({
+        ...s,
+        sceneNumber: s.sceneNumber || idx + 1,
+        imageUrl: productImage?.dataUrl || null,
+        isDemo: false
+      }));
+
+      setResults({
+        scenes: formattedScenes,
+        voScript: parsed.voScript || '',
+        captions: parsed.captions || { whatsapp: '', facebook: '', instagram: '' },
+        hashtags: (parsed.hashtags || []).slice(0, 10),
+        isDemo: false
+      });
+
+      setApiStatus('ready');
+      setActiveMenu('storyboard');
+      setActiveResultTab('storyboard');
+      showToast('Konten AI berhasil dibuat! Anda dapat generate gambar per scene.');
+    } catch (err) {
+      setLastError(err.message);
+      setApiStatus('demo');
+      const demo = createDemoResult(
+        { ...productInfo, imageDataUrl: productImage?.dataUrl },
+        { storyboardType, voStyle, voDuration, captionStyle, aspectRatio }
+      );
+      setResults(demo);
+      setActiveMenu('storyboard');
+      setActiveResultTab('storyboard');
+      showToast('API tidak tersedia / gagal. Menampilkan hasil mode DEMO.', 'error');
+    } finally {
+      setIsGeneratingAll(false);
+    }
+  };
+
+  const navItems = [
+    { id: 'beranda', label: 'Beranda', icon: Home },
+    { id: 'storyboard', label: 'Generate Storyboard', icon: LayoutTemplate },
+    { id: 'vo', label: 'Voice Over Generator', icon: Mic },
+    { id: 'caption', label: 'Caption Generator', icon: MessageSquareText },
+    { id: 'hashtag', label: 'Hashtag Generator', icon: Hash },
+    { id: 'galeri', label: 'Galeri Hasil', icon: Images },
+    { id: 'pengaturan', label: 'Pengaturan API', icon: Settings }
+  ];
+
+  const getRatioClass = (ratio) => {
+    switch (ratio) {
+      case '9:16': return 'aspect-[9/16] max-w-[240px]';
+      case '16:9': return 'aspect-video';
+      case '4:5': return 'aspect-[4/5] max-w-[280px]';
+      default: return 'aspect-square max-w-[300px]';
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-neutral-50 text-neutral-900 flex flex-col md:flex-row font-sans">
+      {/* Toast Notification */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-3 rounded-xl shadow-xl text-sm font-medium text-white transition-all ${
+            toast.type === 'error' ? 'bg-red-600' : 'bg-neutral-900 border border-orange-500/40'
+          }`}
+        >
+          {toast.type === 'error' ? <AlertCircle className="w-4 h-4 text-red-200" /> : <Check className="w-4 h-4 text-orange-400" />}
+          {toast.message}
+        </div>
+      )}
+
+      {/* Mobile Top Bar */}
+      <div className="md:hidden bg-black text-white px-4 py-3 flex items-center justify-between sticky top-0 z-40">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-lg bg-orange-500 flex items-center justify-center font-black text-white">S</div>
+          <span className="font-bold text-sm tracking-tight">SHOPEE AFFILIATE STUDIO</span>
+        </div>
+        <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="p-2 text-neutral-300 hover:text-white">
+          {isMobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+        </button>
+      </div>
+
+      {/* Sidebar Navigation */}
+      <aside
+        className={`${
+          isMobileMenuOpen ? 'block' : 'hidden'
+        } md:flex flex-col w-full md:w-72 bg-black text-white shrink-0 border-r border-neutral-800`}
+      >
+        <div className="p-6 border-b border-neutral-800 hidden md:block">
+          <div className="flex items-center gap-3 mb-2">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 flex items-center justify-center font-black text-xl shadow-lg shadow-orange-500/20">
+              S
+            </div>
+            <div>
+              <h1 className="font-extrabold text-sm tracking-wide leading-tight text-white">
+                SHOPEE AFFILIATE
+              </h1>
+              <span className="text-orange-400 text-xs font-semibold tracking-wider">CONTENT STUDIO</span>
+            </div>
+          </div>
+          <p className="text-xs text-neutral-400 mt-2 leading-relaxed">
+            Satu Foto Produk, Jadi Konten Promosi Siap Posting.
+          </p>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeMenu === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setActiveMenu(item.id);
+                  setIsMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all ${
+                  active
+                    ? 'bg-orange-500 text-white shadow-lg shadow-orange-500/20'
+                    : 'text-neutral-400 hover:bg-neutral-900 hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-neutral-800">
+          <div className="bg-neutral-900 rounded-xl p-3 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  apiStatus === 'ready' ? 'bg-emerald-500' : apiStatus === 'demo' ? 'bg-amber-400' : 'bg-red-500'
+                }`}
+              />
+              <span className="text-xs text-neutral-300 font-medium">
+                {apiStatus === 'ready' ? 'API Terhubung' : apiStatus === 'demo' ? 'Mode DEMO' : 'API Error'}
+              </span>
+            </div>
+            <ShieldCheck className="w-4 h-4 text-orange-400" />
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto w-full">
+        {/* DEMO Banner */}
+        {results.isDemo && (
+          <div className="mb-6 bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
+            <Info className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="text-sm text-amber-900">
+              <span className="font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded mr-2 text-xs">DEMO</span>
+              Hasil saat ini menggunakan data contoh karena API sedang tidak terhubung atau belum dikonfigurasi. Anda tetap dapat mengedit, menyalin, dan mencoba seluruh alur aplikasi.
+            </div>
+          </div>
+        )}
+
+        {/* PAGE: BERANDA */}
+        {activeMenu === 'beranda' && (
+          <div className="space-y-6">
+            <div className="bg-gradient-to-r from-neutral-900 to-black text-white rounded-3xl p-6 sm:p-8 relative overflow-hidden">
+              <div className="relative z-10 max-w-2xl">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-500/20 text-orange-400 text-xs font-bold mb-3">
+                  <Sparkles className="w-3.5 h-3.5" /> AI-Powered Creator Workflow
+                </span>
+                <h2 className="text-2xl sm:text-3xl font-extrabold mb-2">
+                  Satu Foto Produk, Jadi Konten Promosi Siap Posting.
+                </h2>
+                <p className="text-neutral-300 text-sm sm:text-base">
+                  Unggah foto produk Anda, pilih variasi storyboard, atur gaya voice over & caption, lalu hasilkan materi promosi profesional untuk TikTok, Shopee Video, Instagram, dan YouTube.
+                </p>
+              </div>
+              <div className="absolute right-0 bottom-0 opacity-10 pointer-events-none">
+                <Sparkles className="w-48 h-48 text-orange-500" />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Upload Area */}
+              <div className="lg:col-span-5 bg-white rounded-2xl p-5 border border-neutral-200 shadow-sm space-y-4">
+                <h3 className="font-bold text-neutral-900 flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-orange-500" /> Upload Foto Produk
+                </h3>
+
+                {!productImage ? (
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={handleDrop}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="border-2 border-dashed border-neutral-300 hover:border-orange-500 rounded-2xl p-8 text-center cursor-pointer transition-colors bg-neutral-50 hover:bg-orange-50/40"
+                  >
+                    <Upload className="w-10 h-10 text-orange-500 mx-auto mb-3" />
+                    <p className="text-sm font-semibold text-neutral-800">
+                      Drag & drop foto di sini
+                    </p>
+                    <p className="text-xs text-neutral-500 mt-1">
+                      Atau klik untuk memilih (JPG, JPEG, PNG)
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="relative rounded-2xl overflow-hidden border border-neutral-200 bg-neutral-100 aspect-square flex items-center justify-center">
+                      <img
+                        src={productImage.dataUrl}
+                        alt="Preview Produk"
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => fileInputRef.current?.click()}
+                        className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-neutral-300 text-xs font-semibold hover:bg-neutral-100"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> Ganti Foto
+                      </button>
+                      <button
+                        onClick={() => setProductImage(null)}
+                        className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-red-50 text-red-600 text-xs font-semibold hover:bg-red-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Hapus
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/jpg,image/png"
+                  className="hidden"
+                  onChange={(e) => processFile(e.target.files?.[0])}
+                />
+
+                <p className="text-[11px] text-neutral-500 bg-neutral-50 p-3 rounded-xl border border-neutral-100">
+                  <strong>Penting:</strong> AI akan mempertahankan bentuk, warna, logo, tulisan, kemasan, dan detail produk sesuai foto asli.
+                </p>
+              </div>
+
+              {/* Product Details Form */}
+              <div className="lg:col-span-7 bg-white rounded-2xl p-5 border border-neutral-200 shadow-sm space-y-4">
+                <h3 className="font-bold text-neutral-900">Informasi Produk</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                      Nama Produk <span className="text-orange-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={productInfo.name}
+                      onChange={(e) => setProductInfo({ ...productInfo, name: e.target.value })}
+                      placeholder="Contoh: Lampu Meja LED Minimalis Wireless"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">Harga Produk</label>
+                    <input
+                      type="text"
+                      value={productInfo.price}
+                      onChange={(e) => setProductInfo({ ...productInfo, price: e.target.value })}
+                      placeholder="Contoh: Rp 79.000"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">Target Pembeli</label>
+                    <input
+                      type="text"
+                      value={productInfo.targetAudience}
+                      onChange={(e) => setProductInfo({ ...productInfo, targetAudience: e.target.value })}
+                      placeholder="Contoh: Mahasiswa, pekerja WFH"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">Keunggulan Produk</label>
+                    <textarea
+                      rows={2}
+                      value={productInfo.benefits}
+                      onChange={(e) => setProductInfo({ ...productInfo, benefits: e.target.value })}
+                      placeholder="Contoh: Baterai tahan 12 jam, 3 warna cahaya, ringan & estetik"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">Informasi Promo (Opsional)</label>
+                    <input
+                      type="text"
+                      value={productInfo.promo}
+                      onChange={(e) => setProductInfo({ ...productInfo, promo: e.target.value })}
+                      placeholder="Contoh: Diskon 30% + Gratis Ongkir hari ini"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Variasi Storyboard Cards */}
+            <div className="bg-white rounded-2xl p-5 border border-neutral-200 shadow-sm space-y-4">
+              <h3 className="font-bold text-neutral-900">Pilih Variasi Storyboard</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {STORYBOARD_TYPES.map((type) => {
+                  const selected = storyboardType === type.id;
+                  return (
+                    <button
+                      key={type.id}
+                      onClick={() => setStoryboardType(type.id)}
+                      className={`text-left p-4 rounded-2xl border-2 transition-all ${
+                        selected
+                          ? 'border-orange-500 bg-orange-50/70 shadow-sm'
+                          : 'border-neutral-200 hover:border-neutral-300 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="font-bold text-sm text-neutral-900">{type.title}</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-neutral-900 text-white">
+                          {type.badge}
+                        </span>
+                      </div>
+                      <p className="text-xs text-neutral-600 leading-relaxed">{type.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Ratio, VO, Caption Settings */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="bg-white rounded-2xl p-5 border border-neutral-200 shadow-sm space-y-3">
+                <h4 className="font-bold text-sm text-neutral-900">Rasio Gambar</h4>
+                <div className="grid grid-cols-2 gap-2">
+                  {ASPECT_RATIOS.map((r) => {
+                    const Icon = r.icon;
+                    return (
+                      <button
+                        key={r.id}
+                        onClick={() => setAspectRatio(r.id)}
+                        className={`p-2.5 rounded-xl border text-left transition-all ${
+                          aspectRatio === r.id
+                            ? 'border-orange-500 bg-orange-50 text-orange-700 font-bold'
+                            : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <Icon className="w-3.5 h-3.5" /> {r.label}
+                        </div>
+                        <div className="text-[10px] opacity-75 mt-0.5">{r.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl p-5 border border-neutral-200 shadow-sm space-y-3">
+                <h4 className="font-bold text-sm text-neutral-900">Gaya & Durasi Voice Over</h4>
+                <select
+                  value={voStyle}
+                  onChange={(e) => setVoStyle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-neutral-300 text-xs font-medium"
+                >
+                  {VO_STYLES.map((s) => (
+                    <option key={s.id} value={s.id}>{s.label} — {s.goal}</option>
+                  ))}
+                </select>
+                <div className="flex flex-wrap gap-1.5">
+                  {VO_DURATIONS.map((d) => (
+                    <button
+                      key={d}
+                      onClick={() => setVoDuration(d)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
+                        voDuration === d
+                          ? 'bg-neutral-900 text-white border-neutral-900'
+                          : 'bg-neutral-50 text-neutral-700 border-neutral-200'
+                      }`}
+                    >
+                      {d}s
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl p-5 border border-neutral-200 shadow-sm space-y-3">
+                <h4 className="font-bold text-sm text-neutral-900">Gaya Caption</h4>
+                <select
+                  value={captionStyle}
+                  onChange={(e) => setCaptionStyle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-neutral-300 text-xs font-medium"
+                >
+                  {CAPTION_STYLES.map((c) => (
+                    <option key={c.id} value={c.id}>{c.label} — {c.focus}</option>
+                  ))}
+                </select>
+                <button
+                  onClick={handleGenerateAll}
+                  disabled={isGeneratingAll}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white font-extrabold text-sm shadow-lg shadow-orange-500/25 flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+                >
+                  {isGeneratingAll ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Memproses AI...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" /> GENERATE ALL
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* PAGE: STORYBOARD & HASIL */}
+        {activeMenu === 'storyboard' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-extrabold text-neutral-900">Storyboard & Hasil Generate</h2>
+                <p className="text-sm text-neutral-500">
+                  Variasi: <strong className="text-orange-600">{storyboardType}</strong> • Rasio: <strong>{aspectRatio}</strong>
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={downloadAllAsZip}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-neutral-900 text-white text-xs font-bold hover:bg-neutral-800"
+                >
+                  <FileArchive className="w-4 h-4" /> Download ZIP
+                </button>
+                <button
+                  onClick={handleGenerateAll}
+                  disabled={isGeneratingAll}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-bold hover:bg-orange-600"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isGeneratingAll ? 'animate-spin' : ''}`} /> Generate Ulang
+                </button>
+              </div>
+            </div>
+
+            {results.scenes.length === 0 ? (
+              <div className="bg-white rounded-2xl p-12 text-center border border-neutral-200">
+                <LayoutTemplate className="w-12 h-12 text-neutral-300 mx-auto mb-3" />
+                <p className="font-semibold text-neutral-700">Belum ada storyboard.</p>
+                <button
+                  onClick={() => setActiveMenu('beranda')}
+                  className="mt-3 px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-bold"
+                >
+                  Kembali ke Beranda
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-6">
+                {results.scenes.map((scene, idx) => (
+                  <div key={idx} className="bg-white rounded-2xl p-5 border border-neutral-200 shadow-sm grid grid-cols-1 md:grid-cols-12 gap-6">
+                    <div className="md:col-span-4 flex flex-col items-center">
+                      <div className={`w-full ${getRatioClass(aspectRatio)} bg-neutral-100 rounded-xl overflow-hidden border border-neutral-200 relative flex items-center justify-center`}>
+                        {scene.imageUrl ? (
+                          <img src={scene.imageUrl} alt={`Scene ${scene.sceneNumber}`} className="w-full h-full object-cover" />
+                        ) : (
+                          <span className="text-xs text-neutral-400">Belum ada gambar</span>
+                        )}
+                        {scene.overlayText && (
+                          <div className="absolute bottom-3 left-3 right-3 bg-black/75 text-white text-xs font-bold px-3 py-1.5 rounded-lg text-center">
+                            {scene.overlayText}
+                          </div>
+                        )}
+                        {scene.isDemo && (
+                          <span className="absolute top-2 left-2 bg-amber-400 text-black text-[10px] font-black px-2 py-0.5 rounded">
+                            DEMO
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 mt-3 justify-center">
+                        <button
+                          onClick={() => generateSceneImage(idx)}
+                          disabled={generatingSceneIndex === idx}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-orange-500 text-white text-[11px] font-bold hover:bg-orange-600 disabled:opacity-50"
+                        >
+                          {generatingSceneIndex === idx ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                          {scene.imageUrl ? 'Generate Ulang AI' : 'Generate AI'}
+                        </button>
+                        {scene.imageUrl && (
+                          <>
+                            <button
+                              onClick={() => downloadImageAsFormat(scene.imageUrl, `scene-${scene.sceneNumber}`, 'png')}
+                              className="px-2.5 py-1.5 rounded-lg border border-neutral-300 text-[11px] font-semibold hover:bg-neutral-50"
+                            >
+                              PNG
+                            </button>
+                            <button
+                              onClick={() => downloadImageAsFormat(scene.imageUrl, `scene-${scene.sceneNumber}`, 'jpg')}
+                              className="px-2.5 py-1.5 rounded-lg border border-neutral-300 text-[11px] font-semibold hover:bg-neutral-50"
+                            >
+                              JPG
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-8 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="px-3 py-1 rounded-full bg-neutral-900 text-white text-xs font-bold">
+                          SCENE {scene.sceneNumber}
+                        </span>
+                        <span className="flex items-center gap-1 text-xs text-neutral-500 font-medium">
+                          <Clock className="w-3.5 h-3.5" /> {scene.duration}
+                        </span>
+                      </div>
+
+                      <p className="text-sm text-neutral-800 font-medium">{scene.visualDescription}</p>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                        <div className="bg-neutral-50 p-2.5 rounded-xl">
+                          <div className="text-neutral-400 font-semibold flex items-center gap-1"><Layers className="w-3 h-3" /> Posisi</div>
+                          <div className="font-bold text-neutral-800 mt-0.5">{scene.productPosition}</div>
+                        </div>
+                        <div className="bg-neutral-50 p-2.5 rounded-xl">
+                          <div className="text-neutral-400 font-semibold flex items-center gap-1"><Camera className="w-3 h-3" /> Kamera</div>
+                          <div className="font-bold text-neutral-800 mt-0.5">{scene.cameraAngle}</div>
+                        </div>
+                        <div className="bg-neutral-50 p-2.5 rounded-xl">
+                          <div className="text-neutral-400 font-semibold flex items-center gap-1"><Sun className="w-3 h-3" /> Lighting</div>
+                          <div className="font-bold text-neutral-800 mt-0.5">{scene.lighting}</div>
+                        </div>
+                      </div>
+
+                      <div className="bg-orange-50/60 border border-orange-200/70 rounded-xl p-3 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-orange-800 uppercase">Prompt Generate Gambar</span>
+                          <button
+                            onClick={() => {
+                              setEditingPromptSceneIdx(idx);
+                              setEditedPromptText(scene.imagePrompt);
+                            }}
+                            className="text-[11px] font-bold text-orange-600 hover:underline flex items-center gap-1"
+                          >
+                            <Edit3 className="w-3 h-3" /> Edit Prompt
+                          </button>
+                        </div>
+                        <p className="text-xs text-neutral-700 leading-relaxed">{scene.imagePrompt}</p>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* PAGE: VOICE OVER GENERATOR */}
+        {activeMenu === 'vo' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-2xl font-extrabold text-neutral-900">Voice Over Generator</h2>
+              <p className="text-sm text-neutral-500">
+                Gaya: <strong>{voStyle}</strong> • Durasi: <strong>{voDuration} detik</strong>
+              </p>
+            </div>
+
+            <div className="bg-white rounded-2xl p-6 border border-neutral-200 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-orange-600">Naskah Siap Rekam</span>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => {
+                      if (isEditingVO) {
+                        setResults({ ...results, voScript: editedVO });
+                        setIsEditingVO(false);
+                        showToast('Naskah Voice Over disimpan!');
+                      } else {
+                        setEditedVO(results.voScript);
+                        setIsEditingVO(true);
+                      }
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 text-xs font-bold hover:bg-neutral-50"
+                  >
+                    {isEditingVO ? <><Save className="w-3.5 h-3.5" /> Simpan</> : <><Edit3 className="w-3.5 h-3.5" /> Edit Naskah</>}
+                  </button>
+                  <button
+                    onClick={() => handleCopy(results.voScript, 'vo')}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-bold"
+                  >
+                    {copiedKey === 'vo' ? <Check className="w-3.5 h-3.5 text-orange-400" /> : <Copy className="w-3.5 h-3.5" />} Salin Naskah
+                  </button>
+                </div>
+              </div>
+
+              {isEditingVO ? (
+                <textarea
+                  rows={12}
+                  value={editedVO}
+                  onChange={(e) => setEditedVO(e.target.value)}
+                  className="w-full p-4 rounded-xl border border-orange-300 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-orange-500"
+                />
+              ) : (
+                <pre className="whitespace-pre-wrap font-sans text-sm text-neutral-800 bg-neutral-50 p-5 rounded-xl border border-neutral-100 leading-relaxed min-h-[200px]">
+                  {results.voScript || 'Belum ada naskah Voice Over. Silakan klik GENERATE ALL dari Beranda.'}
+                </pre>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PAGE: CAPTION GENERATOR */}
+        {activeMenu === 'caption' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-2xl font-extrabold text-neutral-900">Caption Generator</h2>
+              <p className="text-sm text-neutral-500">Gaya: <strong>{captionStyle}</strong></p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {[
+                { key: 'whatsapp', title: 'WhatsApp', color: 'border-emerald-500' },
+                { key: 'facebook', title: 'Facebook', color: 'border-blue-500' },
+                { key: 'instagram', title: 'Instagram', color: 'border-pink-500' }
+              ].map((platform) => (
+                <div key={platform.key} className={`bg-white rounded-2xl p-5 border-t-4 ${platform.color} border-x border-b border-neutral-200 shadow-sm flex flex-col justify-between space-y-4`}>
+                  <div>
+                    <h3 className="font-bold text-neutral-900 mb-3">{platform.title}</h3>
+                    <p className="text-xs text-neutral-700 whitespace-pre-wrap leading-relaxed">
+                      {results.captions?.[platform.key] || 'Belum ada caption. Klik GENERATE ALL di Beranda.'}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => handleCopy(results.captions?.[platform.key] || '', platform.key)}
+                    className="w-full py-2 rounded-xl bg-neutral-900 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                  >
+                    {copiedKey === platform.key ? <Check className="w-3.5 h-3.5 text-orange-400" /> : <Copy className="w-3.5 h-3.5" />} Salin Caption {platform.title}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* PAGE: HASHTAG GENERATOR */}
+        {activeMenu === 'hashtag' && (
+          <div className="space-y-6">
+            <h2 className="text-2xl font-extrabold text-neutral-900">Hashtag Generator (10 Tag Relevan)</h2>
+            <div className="bg-white rounded-2xl p-6 border border-neutral-200 shadow-sm space-y-5">
+              <div className="flex flex-wrap gap-2">
+                {results.hashtags.length > 0 ? (
+                  results.hashtags.map((tag, idx) => (
+                    <span key={idx} className="px-4 py-2 rounded-full bg-orange-50 border border-orange-200 text-orange-700 text-sm font-bold">
+                      {tag}
+                    </span>
+                  ))
+                ) : (
+                  <p className="text-sm text-neutral-500">Belum ada hashtag. Klik GENERATE ALL di Beranda.</p>
+                )}
+              </div>
+              {results.hashtags.length > 0 && (
+                <button
+                  onClick={() => handleCopy(results.hashtags.join(' '), 'hashtags')}
+                  className="px-5 py-2.5 rounded-xl bg-neutral-900 text-white text-xs font-bold flex items-center gap-2"
+                >
+                  {copiedKey === 'hashtags' ? <Check className="w-4 h-4 text-orange-400" /> : <Copy className="w-4 h-4" />} Salin Semua 10 Hashtag
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PAGE: GALERI HASIL */}
+        {activeMenu === 'galeri' && (
+          <div className="space-y-6">
+            <h2 className="text-2xl font-extrabold text-neutral-900">Galeri Hasil AI</h2>
+            {gallery.length === 0 ? (
+              <div className="bg-white rounded-2xl p-12 text-center border border-neutral-200">
+                <Images className="w-12 h-12 text-neutral-300 mx-auto mb-3" />
+                <p className="text-sm text-neutral-600">Gambar hasil generate AI akan otomatis tersimpan di sini.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {gallery.map((item) => (
+                  <div key={item.id} className="bg-white rounded-2xl p-3 border border-neutral-200 shadow-sm space-y-3">
+                    <img src={item.imageUrl} alt={item.title} className="w-full h-56 object-cover rounded-xl bg-neutral-100" />
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-neutral-800 truncate">{item.title}</span>
+                      <span className="text-[10px] text-neutral-400">{item.ratio}</span>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => downloadImageAsFormat(item.imageUrl, item.title.replace(/\s+/g, '-'), 'png')}
+                        className="flex-1 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-bold"
+                      >
+                        PNG
+                      </button>
+                      <button
+                        onClick={() => downloadImageAsFormat(item.imageUrl, item.title.replace(/\s+/g, '-'), 'jpg')}
+                        className="flex-1 py-1.5 rounded-lg border border-neutral-300 text-xs font-bold"
+                      >
+                        JPG
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* PAGE: PENGATURAN API & SQL */}
+        {activeMenu === 'pengaturan' && (
+          <div className="space-y-6">
+            <h2 className="text-2xl font-extrabold text-neutral-900">Pengaturan API & Database SQL</h2>
+
+            <div className="bg-white rounded-2xl p-6 border border-neutral-200 shadow-sm space-y-4">
+              <h3 className="font-bold text-neutral-900 flex items-center gap-2">
+                <Settings className="w-4 h-4 text-orange-500" /> Konfigurasi Provider AI
+              </h3>
+              <p className="text-xs text-neutral-500">
+                Biarkan kolom API Key kosong jika dijalankan di environment preview ini (kunci dikelola otomatis). Untuk produksi mandiri, simpan API Key di Environment Variable backend.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Gemini API Key (Opsional Lokal)</label>
+                  <input
+                    type="password"
+                    value={customApiKey}
+                    onChange={(e) => setCustomApiKey(e.target.value)}
+                    placeholder="AIza..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Model AI Image Generation</label>
+                  <select
+                    value={imageProvider}
+                    onChange={(e) => setImageProvider(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm"
+                  >
+                    <option value="gemini-3.1-flash-image">Gemini 3.1 Flash Image (Referensi Gambar)</option>
+                  </select>
+                </div>
+              </div>
+              {lastError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  <strong>Log Error Terakhir:</strong> {lastError}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-neutral-900 text-neutral-100 rounded-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold flex items-center gap-2 text-orange-400">
+                  <Database className="w-4 h-4" /> Skema Database SQL (Siap Simpan)
+                </h3>
+                <button
+                  onClick={() => handleCopy(DATABASE_SQL_SCHEMA, 'sql')}
+                  className="px-3 py-1.5 rounded-lg bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  {copiedKey === 'sql' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} Salin SQL
+                </button>
+              </div>
+              <pre className="text-[11px] leading-relaxed overflow-x-auto bg-black/50 p-4 rounded-xl border border-neutral-800 text-emerald-300">
+                {DATABASE_SQL_SCHEMA}
+              </pre>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Modal Edit Prompt */}
+      {editingPromptSceneIdx !== null && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-6 max-w-lg w-full space-y-4 shadow-2xl">
+            <h3 className="font-bold text-neutral-900">
+              Edit Prompt Gambar (Scene {results.scenes[editingPromptSceneIdx]?.sceneNumber})
+            </h3>
+            <textarea
+              rows={5}
+              value={editedPromptText}
+              onChange={(e) => setEditedPromptText(e.target.value)}
+              className="w-full p-3 rounded-xl border border-neutral-300 text-xs focus:ring-2 focus:ring-orange-500 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setEditingPromptSceneIdx(null)}
+                className="px-4 py-2 rounded-xl border border-neutral-300 text-xs font-bold"
+              >
+                Batal
+              </button>
+              <button
+                onClick={() => {
+                  const idx = editingPromptSceneIdx;
+                  setEditingPromptSceneIdx(null);
+                  generateSceneImage(idx, editedPromptText);
+                }}
+                className="px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> Simpan & Generate
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+```
