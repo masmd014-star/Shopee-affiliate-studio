@@ -214,6 +214,39 @@ CREATE TABLE generated_contents (
 
     const VO_DURATIONS = [10, 15, 20, 30, 45, 60];
 
+    const VOICE_TYPES = [
+      { id: 'anak-laki', label: 'Anak Laki-laki', voiceName: 'Puck', stylePrompt: 'Bacakan dengan suara anak laki-laki Indonesia yang ceria, polos, bersemangat, dan nada agak tinggi.' },
+      { id: 'anak-perempuan', label: 'Anak Perempuan', voiceName: 'Leda', stylePrompt: 'Bacakan dengan suara anak perempuan Indonesia yang ceria, manis, lembut, dan nada tinggi.' },
+      { id: 'dewasa-laki', label: 'Dewasa Laki-laki', voiceName: 'Orus', stylePrompt: 'Bacakan dengan suara pria dewasa Indonesia yang ramah, meyakinkan, santai, dan artikulasi jelas.' },
+      { id: 'dewasa-perempuan', label: 'Dewasa Perempuan', voiceName: 'Kore', stylePrompt: 'Bacakan dengan suara wanita dewasa Indonesia yang hangat, natural, antusias, dan komunikatif.' },
+      { id: 'kakek', label: 'Kakek', voiceName: 'Charon', stylePrompt: 'Bacakan dengan suara kakek tua Indonesia yang bijak, lembut, sedikit serak, dan tempo bicara lebih pelan.' },
+      { id: 'nenek', label: 'Nenek', voiceName: 'Gacrux', stylePrompt: 'Bacakan dengan suara nenek tua Indonesia yang penyayang, tenang, hangat, dan tempo bicara santai.' }
+    ];
+
+    const VO_EMOTIONS = [
+      { id: 'hangat-bersahabat', label: 'Hangat & Bersahabat', prompt: 'hangat dan bersahabat, suara tersenyum dan akrab seperti mengobrol dengan teman dekat, cocok untuk soft selling' },
+      { id: 'antusias-energi', label: 'Antusias & Penuh Energi', prompt: 'antusias dan penuh energi, bertenaga dengan intonasi naik-turun yang jelas dan menggugah, cocok untuk promo dan flash sale' },
+      { id: 'tenang-menenangkan', label: 'Tenang & Menenangkan', prompt: 'tenang dan menenangkan, suara lembut, rileks, dan tempo pelan, cocok untuk storytelling santai' },
+      { id: 'serius-berwibawa', label: 'Serius & Berwibawa', prompt: 'serius dan berwibawa, artikulasi tegas, mantap, dan bernada formal' },
+      { id: 'sedih-melankolis', label: 'Sedih & Melankolis', prompt: 'sedih dan melankolis, penuh empati dan perasaan mendalam, cocok untuk cerita yang menyentuh' },
+      { id: 'tegang-misterius', label: 'Tegang & Misterius', prompt: 'tegang dan misterius, nada rendah dengan jeda dramatis untuk membangun rasa penasaran pada hook' },
+      { id: 'kesal-tegas', label: 'Kesal & Tegas', prompt: 'kesal namun tegas terkendali, intonasi tajam dan berkarakter untuk adegan karakter' },
+      { id: 'ceria-lucu', label: 'Ceria & Lucu', prompt: 'ceria dan lucu, sangat ekspresif, santai, dan playful untuk nuansa komedi' }
+    ];
+
+    const VO_EMOTION_LEVELS = [
+      { id: 'ringan', label: 'Ringan', prompt: 'sedikit terasa namun tetap natural' },
+      { id: 'sedang', label: 'Sedang', prompt: 'jelas terasa dan seimbang' },
+      { id: 'kuat', label: 'Kuat', prompt: 'sangat kuat dan ekspresif' }
+    ];
+
+    const VO_SPEEDS = [
+      { id: '0.8', label: 'Lambat 0,8x', rate: 0.8 },
+      { id: '1', label: 'Normal 1x', rate: 1.0 },
+      { id: '1.2', label: 'Cepat 1,2x', rate: 1.2 },
+      { id: '1.4', label: 'Sangat Cepat 1,4x', rate: 1.4 }
+    ];
+
     const CAPTION_STYLES = [
       { id: 'STORYTELLING', label: 'Storytelling', focus: 'Kedekatan & kepercayaan' },
       { id: 'INTERAKTIF', label: 'Interaktif', focus: 'Memancing komentar' },
@@ -247,6 +280,13 @@ CREATE TABLE generated_contents (
       storyboardType: 'REVIEW PRODUK',
       voStyle: 'SPILL / REVIEW',
       voDuration: 30,
+      voVoiceType: 'dewasa-perempuan',
+      voEmotion: 'hangat-bersahabat',
+      voEmotionLevel: 'sedang',
+      voSpeed: '1',
+      isGeneratingVOAudio: false,
+      voAudioUrl: null,
+      voAudioBlob: null,
       captionStyle: 'SOFT-SELLING',
       aspectRatio: '9:16',
       customApiKey: localStorage.getItem('geminiApiKey') || '', // Baca otomatis dari localStorage, tidak ditanam di kode
@@ -254,6 +294,9 @@ CREATE TABLE generated_contents (
       apiStatus: 'ready', // 'ready' | 'demo' | 'error'
       lastError: '',
       isGeneratingAll: false,
+      isScanningProduct: false,
+      scanPriceNote: '',
+      scanError: '',
       generatingSceneIndex: null,
       results: {
         scenes: [],
@@ -563,6 +606,211 @@ Mumpung masih ready, checkout ${name} kamu hari ini ya!`;
     // =========================================================
     // 6. INTEGRASI GEMINI API (TEXT + VISION + IMAGE)
     // =========================================================
+    function base64ToArrayBuffer(base64) {
+      const binaryString = window.atob(base64);
+      const len = binaryString.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      return bytes.buffer;
+    }
+
+    function pcmToWavBlob(pcm16, sampleRate = 24000) {
+      const buffer = new ArrayBuffer(44 + pcm16.length * 2);
+      const view = new DataView(buffer);
+      const writeString = (offset, string) => {
+        for (let i = 0; i < string.length; i++) {
+          view.setUint8(offset + i, string.charCodeAt(i));
+        }
+      };
+      writeString(0, 'RIFF');
+      view.setUint32(4, 36 + pcm16.length * 2, true);
+      writeString(8, 'WAVE');
+      writeString(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM
+      view.setUint16(22, 1, true); // Mono
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeString(36, 'data');
+      view.setUint32(40, pcm16.length * 2, true);
+      let offset = 44;
+      for (let i = 0; i < pcm16.length; i++, offset += 2) {
+        view.setInt16(offset, pcm16[i], true);
+      }
+      return new Blob([buffer], { type: 'audio/wav' });
+    }
+
+    async function generateVoiceOverAudio() {
+      const script = (state.results.voScript || '').trim();
+      if (!script) {
+        showToast('Belum ada naskah Voice Over. Buat atau ketik naskah terlebih dahulu.', 'error');
+        return;
+      }
+      const apiKey = state.customApiKey.trim();
+      if (!apiKey) {
+        showToast('Silakan isi dan simpan Gemini API Key di menu Pengaturan API terlebih dahulu.', 'error');
+        return;
+      }
+
+      const selectedVoice = VOICE_TYPES.find((v) => v.id === state.voVoiceType) || VOICE_TYPES[3];
+      const selectedEmotion = VO_EMOTIONS.find((e) => e.id === state.voEmotion) || VO_EMOTIONS[0];
+      const selectedLevel = VO_EMOTION_LEVELS.find((l) => l.id === state.voEmotionLevel) || VO_EMOTION_LEVELS[1];
+      const combinedStylePrompt = `${selectedVoice.stylePrompt} Gunakan nuansa emosi ${selectedEmotion.prompt} dengan tingkat intensitas ${selectedLevel.label.toLowerCase()} (${selectedLevel.prompt}).`;
+      state.isGeneratingVOAudio = true;
+      state.lastError = '';
+      render();
+
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const payload = {
+        contents: [{
+          parts: [{
+            text: `${combinedStylePrompt}\n\nNaskah:\n${script}`
+          }]
+        }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: selectedVoice.voiceName }
+            }
+          }
+        }
+      };
+
+      try {
+        const response = await fetchWithRetry(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!response || !response.ok) {
+          throw new Error(`HTTP ${response ? response.status : 'Error'} saat memanggil Gemini TTS.`);
+        }
+        const result = await response.json();
+        const part = result?.candidates?.[0]?.content?.parts?.[0];
+        const audioData = part?.inlineData?.data;
+        const mimeType = part?.inlineData?.mimeType || 'audio/L16;rate=24000';
+        if (!audioData) {
+          throw new Error('Respons Gemini TTS tidak berisi data audio.');
+        }
+
+        const rateMatch = mimeType.match(/rate=(\d+)/);
+        const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+        const pcmBuffer = base64ToArrayBuffer(audioData);
+        const pcm16 = new Int16Array(pcmBuffer);
+        const wavBlob = pcmToWavBlob(pcm16, sampleRate);
+
+        if (state.voAudioUrl) URL.revokeObjectURL(state.voAudioUrl);
+        state.voAudioBlob = wavBlob;
+        state.voAudioUrl = URL.createObjectURL(wavBlob);
+        state.apiStatus = 'ready';
+        showToast(`Audio Voice Over (${selectedVoice.label}) berhasil dibuat!`);
+      } catch (err) {
+        state.lastError = err.message;
+        showToast(`Gagal membuat audio TTS: ${err.message}`, 'error');
+      } finally {
+        state.isGeneratingVOAudio = false;
+        render();
+      }
+    }
+
+    async function scanProductImage() {
+      if (!state.productImage || !state.productImage.base64) {
+        showToast('Silakan unggah foto produk terlebih dahulu.', 'error');
+        return;
+      }
+      const apiKey = state.customApiKey.trim();
+      if (!apiKey) {
+        showToast('Silakan isi dan simpan Gemini API Key di menu Pengaturan API terlebih dahulu.', 'error');
+        return;
+      }
+
+      state.isScanningProduct = true;
+      state.scanError = '';
+      state.scanPriceNote = '';
+      render();
+
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const systemPrompt = `Anda adalah asisten analis produk e-commerce Indonesia yang sangat jujur dan teliti.
+Tugas: Analisis foto produk yang diunggah dan kembalikan JSON valid berisi informasi yang BENAR-BENAR terlihat pada gambar.
+ATURAN KETAT:
+1. "name": Nama/jenis produk beserta merek atau varian jika terlihat jelas pada foto/kemasan.
+2. "price": Harga produk HANYA jika angka harga benar-benar tertulis dan terbaca jelas di dalam gambar. Jika tidak ada harga tertulis atau tidak terbaca jelas, WAJIB isi string kosong "". DILARANG mengarang harga atau diskon.
+3. "targetAudience": Target pembeli yang wajar dan relevan berdasarkan jenis produk yang terlihat.
+4. "benefits": Keunggulan/fitur produk yang benar-benar terlihat dari bentuk fisik, fungsi jelas, atau tulisan di kemasan. DILARANG mengarang klaim, manfaat medis, atau promo yang tidak terlihat di gambar.
+5. Gunakan bahasa Indonesia yang singkat, jelas, dan rapi.`;
+
+      const payload = {
+        contents: [{
+          role: 'user',
+          parts: [
+            { text: 'Analisis foto produk ini dan isi data JSON sesuai aturan ketat.' },
+            {
+              inlineData: {
+                mimeType: state.productImage.mimeType,
+                data: state.productImage.base64
+              }
+            }
+          ]
+        }],
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: 'OBJECT',
+            properties: {
+              name: { type: 'STRING' },
+              price: { type: 'STRING' },
+              targetAudience: { type: 'STRING' },
+              benefits: { type: 'STRING' }
+            }
+          }
+        }
+      };
+
+      try {
+        const response = await fetchWithRetry(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!response || !response.ok) {
+          throw new Error(`HTTP ${response ? response.status : 'Error'} saat menganalisis gambar dengan Gemini.`);
+        }
+        const data = await response.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawText) throw new Error('Respons analisis dari Gemini kosong.');
+
+        const parsed = JSON.parse(rawText);
+        if (parsed.name) state.productInfo.name = parsed.name.trim();
+        if (parsed.targetAudience) state.productInfo.targetAudience = parsed.targetAudience.trim();
+        if (parsed.benefits) state.productInfo.benefits = parsed.benefits.trim();
+
+        const detectedPrice = (parsed.price || '').trim();
+        if (detectedPrice) {
+          state.productInfo.price = detectedPrice;
+          state.scanPriceNote = '';
+        } else {
+          state.productInfo.price = '';
+          state.scanPriceNote = 'Harga tidak terbaca, isi manual';
+        }
+
+        state.apiStatus = 'ready';
+        showToast('Scan foto selesai! Silakan periksa atau edit kolom hasil scan.');
+      } catch (err) {
+        state.scanError = err.message || 'Gagal menganalisis foto produk.';
+        state.lastError = state.scanError;
+        showToast(`Scan gagal: ${state.scanError}`, 'error');
+      } finally {
+        state.isScanningProduct = false;
+        render();
+      }
+    }
+
     async function generateAllContent() {
       if (!state.productInfo.name.trim()) {
         showToast('Mohon isi Nama Produk terlebih dahulu.', 'error');
@@ -823,6 +1071,17 @@ Rasio Gambar: ${state.aspectRatio}`;
                 <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Hapus
               </button>
             </div>
+            ${state.customApiKey.trim() ? `
+              <button id="btn-scan-product" type="button" ${state.isScanningProduct ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-xl bg-neutral-900 hover:bg-black text-white text-xs font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-60 shadow-sm">
+                <i data-lucide="${state.isScanningProduct ? 'loader-2' : 'scan-search'}" class="w-4 h-4 text-orange-400 ${state.isScanningProduct ? 'animate-spin' : ''}"></i>
+                ${state.isScanningProduct ? 'Sedang Menganalisis Foto...' : 'Scan & Isi Otomatis'}
+              </button>
+            ` : ''}
+            ${state.scanError ? `
+              <div class="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-700">
+                <strong>Scan Gagal:</strong> ${escapeHtml(state.scanError)}
+              </div>
+            ` : ''}
           </div>
         `;
 
@@ -907,6 +1166,7 @@ Rasio Gambar: ${state.aspectRatio}`;
                 <div>
                   <label class="block text-xs font-semibold text-neutral-700 mb-1">Harga Produk</label>
                   <input id="input-price" type="text" value="${escapeHtml(state.productInfo.price)}" placeholder="Contoh: Rp 79.000" class="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500" />
+                  ${state.scanPriceNote ? `<p class="text-[11px] text-amber-600 font-medium mt-1">${escapeHtml(state.scanPriceNote)}</p>` : ''}
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-neutral-700 mb-1">Target Pembeli</label>
@@ -984,7 +1244,9 @@ Rasio Gambar: ${state.aspectRatio}`;
                   ${scene.imageUrl ? 'Generate Ulang AI' : 'Generate AI'}
                 </button>
                 ${scene.imageUrl ? `
-                  <button data-dl-scene="${idx}" data-dl-fmt="png" class="dl-scene-btn px-2.5 py-1.5 rounded-lg border border-neutral-300 text-[11px] font-semibold hover:bg-neutral-50">PNG</button>
+                  <button data-dl-scene="${idx}" data-dl-fmt="png" class="dl-scene-btn flex items-center gap-1 px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-[11px] font-bold hover:bg-neutral-800">
+                    <i data-lucide="download" class="w-3 h-3"></i> Unduh Gambar
+                  </button>
                   <button data-dl-scene="${idx}" data-dl-fmt="jpg" class="dl-scene-btn px-2.5 py-1.5 rounded-lg border border-neutral-300 text-[11px] font-semibold hover:bg-neutral-50">JPG</button>
                 ` : ''}
               </div>
@@ -1048,12 +1310,35 @@ Rasio Gambar: ${state.aspectRatio}`;
     }
 
     function renderVO() {
+      const voiceOptions = VOICE_TYPES.map((v) =>
+        `<option value="${v.id}" ${state.voVoiceType === v.id ? 'selected' : ''}>${v.label}</option>`
+      ).join('');
+      const selectedVoiceObj = VOICE_TYPES.find((v) => v.id === state.voVoiceType) || VOICE_TYPES[3];
+      const emotionOptions = VO_EMOTIONS.map((e) =>
+        `<option value="${e.id}" ${state.voEmotion === e.id ? 'selected' : ''}>${e.label}</option>`
+      ).join('');
+      const selectedEmotionObj = VO_EMOTIONS.find((e) => e.id === state.voEmotion) || VO_EMOTIONS[0];
+      const levelButtons = VO_EMOTION_LEVELS.map((l) => `
+        <button type="button" data-vo-level="${l.id}" class="vo-level-btn flex-1 py-2 rounded-xl text-xs font-bold border transition-all ${
+          state.voEmotionLevel === l.id
+            ? 'bg-orange-500 text-white border-orange-500 shadow-sm'
+            : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50'
+        }">${l.label}</button>
+      `).join('');
+      const speedButtons = VO_SPEEDS.map((s) => `
+        <button type="button" data-vo-speed="${s.id}" class="vo-speed-btn px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
+          state.voSpeed === s.id
+            ? 'bg-neutral-900 text-white border-neutral-900 shadow-sm'
+            : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50'
+        }">${s.label}</button>
+      `).join('');
+
       return `
         <div class="space-y-6">
           <div>
             <h2 class="text-2xl font-extrabold text-neutral-900">Voice Over Generator</h2>
             <p class="text-sm text-neutral-500">
-              Gaya: <strong>${escapeHtml(state.voStyle)}</strong> • Durasi: <strong>${state.voDuration} detik</strong>
+              Gaya: <strong>${escapeHtml(state.voStyle)}</strong> • Durasi: <strong>${state.voDuration} detik</strong> • Suara: <strong>${escapeHtml(selectedVoiceObj.label)}</strong> • Emosi: <strong>${escapeHtml(selectedEmotionObj.label)} (${escapeHtml(state.voEmotionLevel)})</strong> • Kecepatan: <strong>${escapeHtml(state.voSpeed)}x</strong>
             </p>
           </div>
           <div class="bg-white rounded-2xl p-6 border border-neutral-200 shadow-sm space-y-4">
@@ -1071,6 +1356,52 @@ Rasio Gambar: ${state.aspectRatio}`;
             ${state.isEditingVO
               ? `<textarea id="vo-textarea" rows="12" class="w-full p-4 rounded-xl border border-orange-300 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-orange-500">${escapeHtml(state.editedVO)}</textarea>`
               : `<pre class="whitespace-pre-wrap font-sans text-sm text-neutral-800 bg-neutral-50 p-5 rounded-xl border border-neutral-100 leading-relaxed min-h-[200px]">${escapeHtml(state.results.voScript || 'Belum ada naskah Voice Over. Silakan klik GENERATE ALL dari Beranda.')}</pre>`}
+
+            <div class="pt-4 border-t border-neutral-200 space-y-4">
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                <div>
+                  <label class="block text-xs font-bold text-neutral-700 mb-1.5">Pilih Tipe Suara (Gemini TTS)</label>
+                  <select id="select-vo-voice-type" class="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500">
+                    ${voiceOptions}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-neutral-700 mb-1.5">Nuansa Emosi</label>
+                  <select id="select-vo-emotion" class="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500">
+                    ${emotionOptions}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-neutral-700 mb-1.5">Tingkat Emosi</label>
+                  <div class="flex gap-2">${levelButtons}</div>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-neutral-700 mb-1.5">Kecepatan Bicara (Nada Tetap)</label>
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">${speedButtons}</div>
+                </div>
+              </div>
+              <button id="btn-gen-vo-audio" ${state.isGeneratingVOAudio ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-sm font-extrabold shadow-lg shadow-orange-500/20 flex items-center justify-center gap-2 disabled:opacity-60">
+                <i data-lucide="${state.isGeneratingVOAudio ? 'loader-2' : 'volume-2'}" class="w-4 h-4 ${state.isGeneratingVOAudio ? 'animate-spin' : ''}"></i>
+                ${state.isGeneratingVOAudio ? 'Membuat Audio TTS...' : 'Buat Audio Voice Over'}
+              </button>
+              <p class="text-[11px] text-neutral-500 bg-orange-50/60 border border-orange-100 p-3 rounded-xl">
+                <strong>Arahan Gaya:</strong> ${escapeHtml(selectedVoiceObj.stylePrompt)} Nuansa emosi: <strong>${escapeHtml(selectedEmotionObj.label)}</strong> (${escapeHtml(state.voEmotionLevel)}).
+              </p>
+
+              ${state.voAudioUrl ? `
+                <div class="bg-neutral-900 text-white p-4 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <audio id="vo-audio-player" src="${state.voAudioUrl}" class="w-full sm:w-auto flex-1" controls></audio>
+                  <div class="flex items-center gap-2 w-full sm:w-auto">
+                    <button id="btn-play-vo-audio" class="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold flex items-center justify-center gap-1.5">
+                      <i data-lucide="play" class="w-3.5 h-3.5"></i> Putar
+                    </button>
+                    <button id="btn-dl-vo-mp3" class="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-white text-neutral-900 hover:bg-neutral-100 text-xs font-bold flex items-center justify-center gap-1.5">
+                      <i data-lucide="download" class="w-3.5 h-3.5"></i> Unduh MP3
+                    </button>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
           </div>
         </div>
       `;
@@ -1224,7 +1555,14 @@ Rasio Gambar: ${state.aspectRatio}`;
       const btnReplace = document.getElementById('btn-replace-img');
       if (btnReplace && fileInput) btnReplace.addEventListener('click', () => fileInput.click());
       const btnRemove = document.getElementById('btn-remove-img');
-      if (btnRemove) btnRemove.addEventListener('click', () => { state.productImage = null; render(); });
+      if (btnRemove) btnRemove.addEventListener('click', () => {
+        state.productImage = null;
+        state.scanPriceNote = '';
+        state.scanError = '';
+        render();
+      });
+      const btnScanProduct = document.getElementById('btn-scan-product');
+      if (btnScanProduct) btnScanProduct.addEventListener('click', scanProductImage);
 
       const bindInput = (id, key) => {
         const el = document.getElementById(id);
@@ -1299,6 +1637,71 @@ Rasio Gambar: ${state.aspectRatio}`;
       }
       const btnCopyVO = document.getElementById('btn-copy-vo');
       if (btnCopyVO) btnCopyVO.addEventListener('click', () => copyText(state.results.voScript));
+
+      const selVoiceType = document.getElementById('select-vo-voice-type');
+      if (selVoiceType) {
+        selVoiceType.addEventListener('change', (e) => {
+          state.voVoiceType = e.target.value;
+          render();
+        });
+      }
+      const selVoEmotion = document.getElementById('select-vo-emotion');
+      if (selVoEmotion) {
+        selVoEmotion.addEventListener('change', (e) => {
+          state.voEmotion = e.target.value;
+          render();
+        });
+      }
+      document.querySelectorAll('.vo-level-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.voEmotionLevel = btn.dataset.voLevel;
+          render();
+        });
+      });
+      const applyAudioSpeed = () => {
+        const player = document.getElementById('vo-audio-player');
+        if (player) {
+          player.preservesPitch = true;
+          player.mozPreservesPitch = true;
+          player.webkitPreservesPitch = true;
+          player.playbackRate = parseFloat(state.voSpeed) || 1.0;
+        }
+      };
+      document.querySelectorAll('.vo-speed-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.voSpeed = btn.dataset.voSpeed;
+          applyAudioSpeed();
+          render();
+        });
+      });
+      applyAudioSpeed();
+      const btnGenVOAudio = document.getElementById('btn-gen-vo-audio');
+      if (btnGenVOAudio) btnGenVOAudio.addEventListener('click', generateVoiceOverAudio);
+
+      const btnPlayVO = document.getElementById('btn-play-vo-audio');
+      if (btnPlayVO) {
+        btnPlayVO.addEventListener('click', () => {
+          const player = document.getElementById('vo-audio-player');
+          if (player) {
+            applyAudioSpeed();
+            player.play();
+          }
+        });
+      }
+      const btnDlVO = document.getElementById('btn-dl-vo-mp3');
+      if (btnDlVO) {
+        btnDlVO.addEventListener('click', () => {
+          if (!state.voAudioUrl) return;
+          const a = document.createElement('a');
+          a.href = state.voAudioUrl;
+          const slug = (state.productInfo.name || 'voice-over').toLowerCase().replace(/\s+/g, '-');
+          a.download = `${slug}-${state.voVoiceType}.mp3`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          showToast('Audio Voice Over berhasil diunduh!');
+        });
+      }
 
       // Caption
       document.querySelectorAll('.copy-caption-btn').forEach((btn) => {
