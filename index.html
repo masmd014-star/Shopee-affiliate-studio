@@ -249,7 +249,7 @@ CREATE TABLE generated_contents (
       voDuration: 30,
       captionStyle: 'SOFT-SELLING',
       aspectRatio: '9:16',
-      customApiKey: '', // Sengaja dikosongkan, tidak ditanam di kode
+      customApiKey: localStorage.getItem('geminiApiKey') || '', // Baca otomatis dari localStorage, tidak ditanam di kode
       imageProvider: 'gemini-3.1-flash-image',
       apiStatus: 'ready', // 'ready' | 'demo' | 'error'
       lastError: '',
@@ -1168,6 +1168,14 @@ Rasio Gambar: ${state.aspectRatio}`;
               <div>
                 <label class="block text-xs font-semibold mb-1">Gemini API Key</label>
                 <input id="input-api-key" type="password" value="${escapeHtml(state.customApiKey)}" placeholder="Kosong — masukkan API Key Anda jika diperlukan" class="w-full px-3.5 py-2.5 rounded-xl border border-neutral-300 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500" />
+                <div class="flex flex-wrap gap-2 mt-2.5">
+                  <button id="btn-save-api-key" type="button" class="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold flex items-center gap-1.5 transition-all">
+                    <i data-lucide="save" class="w-3.5 h-3.5"></i> Simpan API Key
+                  </button>
+                  <button id="btn-delete-api-key" type="button" class="px-4 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 text-xs font-bold flex items-center gap-1.5 transition-all">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Hapus API Key
+                  </button>
+                </div>
               </div>
               <div>
                 <label class="block text-xs font-semibold mb-1">Model AI Image Generation</label>
@@ -1315,6 +1323,37 @@ Rasio Gambar: ${state.aspectRatio}`;
         inputApiKey.addEventListener('input', (e) => {
           state.customApiKey = e.target.value;
           updateApiStatusUI();
+        });
+      }
+      const btnSaveApiKey = document.getElementById('btn-save-api-key');
+      if (btnSaveApiKey) {
+        btnSaveApiKey.addEventListener('click', () => {
+          const val = (inputApiKey ? inputApiKey.value : state.customApiKey).trim();
+          state.customApiKey = val;
+          try {
+            localStorage.setItem('geminiApiKey', val);
+          } catch (err) {
+            showToast('Gagal mengakses localStorage browser.', 'error');
+            return;
+          }
+          if (state.apiStatus === 'demo') state.apiStatus = 'ready';
+          updateApiStatusUI();
+          showToast('API Key tersimpan di perangkat ini');
+        });
+      }
+      const btnDeleteApiKey = document.getElementById('btn-delete-api-key');
+      if (btnDeleteApiKey) {
+        btnDeleteApiKey.addEventListener('click', () => {
+          state.customApiKey = '';
+          if (inputApiKey) inputApiKey.value = '';
+          try {
+            localStorage.removeItem('geminiApiKey');
+          } catch (err) {
+            showToast('Gagal menghapus dari localStorage browser.', 'error');
+            return;
+          }
+          updateApiStatusUI();
+          showToast('API Key berhasil dihapus dari perangkat ini.');
         });
       }
       const selImgProv = document.getElementById('select-image-provider');
